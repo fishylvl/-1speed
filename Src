@@ -1,0 +1,952 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local SoundService = game:GetService("SoundService")
+local CoreGui = game:GetService("CoreGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualInputManager = nil
+pcall(function() VirtualInputManager = game:GetService("VirtualInputManager") end)
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ================= CONFIGURATION =================
+local Config = {
+    NoclipActive = false,
+    AutoRebirth = false,
+
+    -- World 1 Farm
+    AutoFarmW1 = false,
+    SelectedFarmSpotW1 = "W1 S1",
+
+    -- World 2 Farm
+    AutoFarmW2 = false,
+    SelectedFarmSpotW2 = "W2 S1",
+
+    CurrentFarmWorld = 1,   -- 1 or 2
+    TweenSpeed = 130,
+    FarmDelay = 0.2,
+}
+
+local CORRECT_KEY = "Fishe"
+local DISCORD_LINK = "https://discord.gg/rajeZXgYdT"
+
+-- ================= HELPER FUNCTIONS =================
+local function create(class, props, parent)
+    local obj = Instance.new(class)
+    for k, v in pairs(props) do
+        obj[k] = v
+    end
+    if parent then obj.Parent = parent end
+    return obj
+end
+
+local function MakeDraggable(gui)
+    local dragging = false
+    local dragInput, dragStart, startPos
+    local lastTrailTime = 0
+    local originalSize = gui.Size
+    local lastInputPos
+
+    gui.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = gui.Position
+            lastInputPos = input.Position
+
+            local inputEnded
+            inputEnded = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                    inputEnded:Disconnect()
+                    
+                    local finalDelta = input.Position - dragStart
+                    TweenService:Create(gui, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+                        Size = originalSize,
+                        Position = UDim2.new(
+                            startPos.X.Scale, startPos.X.Offset + finalDelta.X,
+                            startPos.Y.Scale, startPos.Y.Offset + finalDelta.Y
+                        ),
+                        Rotation = 0
+                    }):Play()
+                end
+            end)
+        end
+    end)
+
+    gui.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            local velocity = input.Position - lastInputPos
+            lastInputPos = input.Position
+
+            local targetPos = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+
+            -- Squish & Warp logic
+            local velX = math.abs(velocity.X)
+            local velY = math.abs(velocity.Y)
+            
+            local stretchX = 1 + math.clamp(velX / 50, 0, 0.15) - math.clamp(velY / 75, 0, 0.05)
+            local stretchY = 1 + math.clamp(velY / 50, 0, 0.15) - math.clamp(velX / 75, 0, 0.05)
+            
+            local targetSize = UDim2.new(
+                originalSize.X.Scale, originalSize.X.Offset * stretchX,
+                originalSize.Y.Scale, originalSize.Y.Offset * stretchY
+            )
+            
+            local diffX = targetSize.X.Offset - originalSize.X.Offset
+            local diffY = targetSize.Y.Offset - originalSize.Y.Offset
+            
+            local adjustedPos = UDim2.new(
+                targetPos.X.Scale, targetPos.X.Offset - diffX / 2,
+                targetPos.Y.Scale, targetPos.Y.Offset - diffY / 2
+            )
+            
+            local targetRotation = math.clamp(velocity.X * 0.5, -12, 12)
+
+            TweenService:Create(gui, TweenInfo.new(0.15, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+                Position = adjustedPos,
+                Size = targetSize,
+                Rotation = targetRotation
+            }):Play()
+
+            -- Trail Effect
+            if tick() - lastTrailTime > 0.04 then
+                lastTrailTime = tick()
+                
+                local trail = Instance.new("Frame")
+                trail.Size = targetSize
+                trail.Position = adjustedPos
+                trail.Rotation = targetRotation
+                trail.BackgroundColor3 = gui.BackgroundColor3
+                trail.BackgroundTransparency = 0.5
+                trail.BorderSizePixel = 0
+                trail.ZIndex = gui.ZIndex - 1
+                trail.Parent = gui.Parent
+
+                local existingCorner = gui:FindFirstChildOfClass("UICorner")
+                if existingCorner then
+                    existingCorner:Clone().Parent = trail
+                else
+                    local corner = Instance.new("UICorner")
+                    corner.CornerRadius = UDim.new(0, 10)
+                    corner.Parent = trail
+                end
+
+                local existingStroke = gui:FindFirstChildOfClass("UIStroke")
+                if existingStroke then
+                    local stroke = existingStroke:Clone()
+                    stroke.Parent = trail
+                    TweenService:Create(stroke, TweenInfo.new(0.35), {Transparency = 1}):Play()
+                end
+
+                local shrink = 6
+                local tweenInfo = TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+                local tween = TweenService:Create(trail, tweenInfo, {
+                    BackgroundTransparency = 1,
+                    Size = UDim2.new(trail.Size.X.Scale, trail.Size.X.Offset - shrink*2, trail.Size.Y.Scale, trail.Size.Y.Offset - shrink*2),
+                    Position = UDim2.new(trail.Position.X.Scale, trail.Position.X.Offset + shrink, trail.Position.Y.Scale, trail.Position.Y.Offset + shrink),
+                    Rotation = 0
+                })
+                
+                tween:Play()
+                tween.Completed:Connect(function()
+                    trail:Destroy()
+                end)
+            end
+        end
+    end)
+end
+
+local function playClickSound()
+    pcall(function()
+        local sound = Instance.new("Sound", SoundService)
+        sound.SoundId = "rbxassetid://6042053629"
+        sound.Volume = 0.5
+        sound.PlayOnRemove = true
+        sound:Destroy()
+    end)
+end
+
+-- Cleanup old guis
+pcall(function()
+    if CoreGui:FindFirstChild("FishyHubCollabGui") then CoreGui:FindFirstChild("FishyHubCollabGui"):Destroy() end
+end)
+pcall(function()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        if pg:FindFirstChild("FishyHubCollabGui") then pg:FindFirstChild("FishyHubCollabGui"):Destroy() end
+    end
+end)
+
+-- ================= MAIN HUB LOAD FUNCTION =================
+local function LoadMainHub()
+    local ScreenGui = create("ScreenGui", {Name = "FishyHubCollabGui", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling})
+    local guiParent = nil
+    pcall(function()
+        if RunService:IsStudio() then
+            guiParent = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        else
+            guiParent = game:GetService("CoreGui") or LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        end
+    end)
+    if not guiParent then guiParent = LocalPlayer:WaitForChild("PlayerGui", 8) end
+    ScreenGui.Parent = guiParent
+
+    local AlertFrameContainer = create("Frame", {Size = UDim2.new(0, 260, 0, 400), Position = UDim2.new(1, -270, 0, 50), BackgroundTransparency = 1}, ScreenGui)
+    create("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8)}, AlertFrameContainer)
+
+    local function triggerNotification(message, color)
+        task.spawn(function()
+            playClickSound()
+            local alert = create("Frame", {Size = UDim2.new(1, 0, 0, 55), Position = UDim2.new(1, 10, 0, 0), BackgroundColor3 = Color3.fromRGB(16, 16, 16), BorderSizePixel = 0}, AlertFrameContainer)
+            create("UICorner", {CornerRadius = UDim.new(0, 6)}, alert)
+            create("UIStroke", {Color = Color3.fromRGB(40, 40, 40), Thickness = 1}, alert)
+            
+            local stripe = create("Frame", {Size = UDim2.new(0, 4, 1, 0), Position = UDim2.new(0, 0, 0, 0), BackgroundColor3 = color or Color3.fromRGB(255, 255, 255), BorderSizePixel = 0}, alert)
+            create("UICorner", {CornerRadius = UDim.new(0, 6)}, stripe)
+            
+            create("TextLabel", {Size = UDim2.new(1, -24, 1, 0), Position = UDim2.new(0, 14, 0, 0), BackgroundTransparency = 1, Text = message, TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true}, alert)
+            
+            TweenService:Create(alert, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Position = UDim2.new(0, 0, 0, 0)}):Play()
+            task.wait(3.5)
+            local slideOut = TweenService:Create(alert, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.In), {Position = UDim2.new(1, 10, 0, 0)})
+            slideOut:Play()
+            slideOut.Completed:Wait()
+            alert:Destroy()
+        end)
+    end
+
+    local MainFrame = create("CanvasGroup", {Size = UDim2.new(0, 400, 0, 500), Position = UDim2.new(0.5, -200, 0.5, -250), BackgroundColor3 = Color3.fromRGB(12, 12, 12), BackgroundTransparency = 0.15, BorderSizePixel = 0, GroupTransparency = 0, Active = true}, ScreenGui)
+    create("UICorner", {CornerRadius = UDim.new(0, 10)}, MainFrame)
+    create("UIStroke", {Color = Color3.fromRGB(255, 255, 255), Thickness = 1.2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, MainFrame)
+    MakeDraggable(MainFrame)
+
+    local TopBar = create("Frame", {Size = UDim2.new(1, 0, 0, 50), BackgroundTransparency = 1}, MainFrame)
+    create("TextLabel", {Size = UDim2.new(1, -90, 1, 0), Position = UDim2.new(0, 15, 0, 0), BackgroundTransparency = 1, Text = "FISHY HUB", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBlack, TextSize = 16, TextXAlignment = Enum.TextXAlignment.Left}, TopBar)
+
+    local CloseBtn = create("TextButton", {Size = UDim2.new(0, 28, 0, 28), Position = UDim2.new(1, -38, 0, 11), BackgroundColor3 = Color3.fromRGB(16, 16, 16), Text = "X", TextColor3 = Color3.fromRGB(180, 180, 180), Font = Enum.Font.GothamBold, TextSize = 12}, TopBar)
+    create("UICorner", {CornerRadius = UDim.new(0, 6)}, CloseBtn)
+    local CloseStroke = create("UIStroke", {Color = Color3.fromRGB(30, 30, 30), Thickness = 1}, CloseBtn)
+    
+    CloseBtn.MouseButton1Click:Connect(function() 
+        playClickSound() 
+        local fadeOut = TweenService:Create(MainFrame, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {GroupTransparency = 1})
+        fadeOut:Play()
+        fadeOut.Completed:Wait()
+        ScreenGui:Destroy() 
+    end)
+    CloseBtn.MouseEnter:Connect(function() 
+        TweenService:Create(CloseBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(255, 50, 50), TextColor3 = Color3.fromRGB(255, 255, 255)}):Play() 
+        TweenService:Create(CloseStroke, TweenInfo.new(0.15), {Color = Color3.fromRGB(255, 50, 50)}):Play()
+    end)
+    CloseBtn.MouseLeave:Connect(function() 
+        TweenService:Create(CloseBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(16, 16, 16), TextColor3 = Color3.fromRGB(180, 180, 180)}):Play() 
+        TweenService:Create(CloseStroke, TweenInfo.new(0.15), {Color = Color3.fromRGB(30, 30, 30)}):Play()
+    end)
+
+    local MinimizeBtn = create("TextButton", {Size = UDim2.new(0, 28, 0, 28), Position = UDim2.new(1, -74, 0, 11), BackgroundColor3 = Color3.fromRGB(16, 16, 16), Text = "—", TextColor3 = Color3.fromRGB(180, 180, 180), Font = Enum.Font.GothamBold, TextSize = 12}, TopBar)
+    create("UICorner", {CornerRadius = UDim.new(0, 6)}, MinimizeBtn)
+    local MinimizeStroke = create("UIStroke", {Color = Color3.fromRGB(30, 30, 30), Thickness = 1}, MinimizeBtn)
+    
+    MinimizeBtn.MouseEnter:Connect(function()
+        TweenService:Create(MinimizeBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(40, 40, 40), TextColor3 = Color3.fromRGB(255, 255, 255)}):Play()
+        TweenService:Create(MinimizeStroke, TweenInfo.new(0.15), {Color = Color3.fromRGB(100, 100, 100)}):Play()
+    end)
+    MinimizeBtn.MouseLeave:Connect(function()
+        TweenService:Create(MinimizeBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(16, 16, 16), TextColor3 = Color3.fromRGB(180, 180, 180)}):Play()
+        TweenService:Create(MinimizeStroke, TweenInfo.new(0.15), {Color = Color3.fromRGB(30, 30, 30)}):Play()
+    end)
+
+    local minimized = false
+    local restoreFrame = nil
+    local lastMainPos = UDim2.new(0.5, -200, 0.5, -250)
+    local lastMinPos = UDim2.new(0.5, -100, 0, 10)
+    
+    MinimizeBtn.MouseButton1Click:Connect(function()
+        playClickSound()
+        if minimized then return end
+        minimized = true
+        
+        lastMainPos = MainFrame.Position
+        
+        restoreFrame = create("CanvasGroup", {
+            Size = UDim2.new(0, 200, 0, 40),
+            Position = lastMinPos,
+            BackgroundColor3 = Color3.fromRGB(12, 12, 12),
+            BackgroundTransparency = 0.15,
+            BorderSizePixel = 0,
+            GroupTransparency = 1,
+            Active = true
+        }, ScreenGui)
+        create("UICorner", {CornerRadius = UDim.new(0, 6)}, restoreFrame)
+        create("UIStroke", {Color = Color3.fromRGB(255, 255, 255), Thickness = 1.2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, restoreFrame)
+        MakeDraggable(restoreFrame)
+        
+        create("TextLabel", {
+            Size = UDim2.new(0.7, 0, 1, 0),
+            Position = UDim2.new(0, 10, 0, 0),
+            BackgroundTransparency = 1,
+            Text = "FISHY HUB [Minimized]",
+            TextColor3 = Color3.fromRGB(255, 255, 255),
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left
+        }, restoreFrame)
+        
+        local restoreBtn = create("TextButton", {
+            Size = UDim2.new(0, 50, 0, 28),
+            Position = UDim2.new(1, -58, 0.5, -14),
+            BackgroundColor3 = Color3.fromRGB(16, 16, 16),
+            Text = "▲",
+            TextColor3 = Color3.fromRGB(255, 255, 255),
+            Font = Enum.Font.GothamBold,
+            TextSize = 12
+        }, restoreFrame)
+        create("UICorner", {CornerRadius = UDim.new(0, 4)}, restoreBtn)
+        local restoreBtnStroke = create("UIStroke", {Color = Color3.fromRGB(30, 30, 30), Thickness = 1}, restoreBtn)
+        
+        TweenService:Create(restoreFrame, TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {GroupTransparency = 0}):Play()
+        local minimizeTween = TweenService:Create(MainFrame, TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+            GroupTransparency = 1,
+            Size = UDim2.new(0, 200, 0, 40),
+            Position = lastMinPos
+        })
+        minimizeTween:Play()
+        minimizeTween.Completed:Wait()
+        
+        MainFrame.Visible = false
+        MainFrame.Size = UDim2.new(0, 400, 0, 500)
+        MainFrame.Position = lastMainPos
+        
+        restoreBtn.MouseButton1Click:Connect(function()
+            playClickSound()
+            if restoreFrame then
+                lastMinPos = restoreFrame.Position
+                
+                MainFrame.Size = UDim2.new(0, 200, 0, 40)
+                MainFrame.Position = lastMinPos
+                MainFrame.GroupTransparency = 1
+                MainFrame.Visible = true
+                
+                TweenService:Create(restoreFrame, TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {GroupTransparency = 1}):Play()
+                local restoreTween = TweenService:Create(MainFrame, TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+                    GroupTransparency = 0,
+                    Size = UDim2.new(0, 400, 0, 500),
+                    Position = lastMainPos
+                })
+                restoreTween:Play()
+                restoreTween.Completed:Wait()
+                
+                restoreFrame:Destroy()
+                restoreFrame = nil
+            end
+            minimized = false
+        end)
+        restoreBtn.MouseEnter:Connect(function()
+            TweenService:Create(restoreBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(40, 40, 40), TextColor3 = Color3.fromRGB(255, 255, 255)}):Play()
+            TweenService:Create(restoreBtnStroke, TweenInfo.new(0.15), {Color = Color3.fromRGB(100, 100, 100)}):Play()
+        end)
+        restoreBtn.MouseLeave:Connect(function()
+            TweenService:Create(restoreBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(16, 16, 16), TextColor3 = Color3.fromRGB(255, 255, 255)}):Play()
+            TweenService:Create(restoreBtnStroke, TweenInfo.new(0.15), {Color = Color3.fromRGB(30, 30, 30)}):Play()
+        end)
+    end)
+
+    local PageContainer = create("Frame", {Size = UDim2.new(1, 0, 1, -50), Position = UDim2.new(0, 0, 0, 50), BackgroundTransparency = 1}, MainFrame)
+
+    local mainPage = create("ScrollingFrame", {Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = Color3.fromRGB(255, 255, 255), ScrollBarImageTransparency = 0.5, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(0, 0, 0, 0)}, PageContainer)
+    create("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8)}, mainPage)
+    create("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 12), PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 10)}, mainPage)
+
+    -- ================= SECTION BUILDER =================
+    local function AddSection(text, defaultOpen)
+        if defaultOpen == nil then defaultOpen = false end
+        local container = create("Frame", {Size = UDim2.new(1, 0, 0, 0), BackgroundColor3 = Color3.fromRGB(16, 16, 16), BorderSizePixel = 0, ClipsDescendants = true}, mainPage)
+        create("UICorner", {CornerRadius = UDim.new(0, 6)}, container)
+        create("UIStroke", {Color = Color3.fromRGB(28, 28, 28), Thickness = 1}, container)
+        local layout = create("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder}, container)
+        
+        local headerBtn = create("TextButton", {Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = Color3.fromRGB(10, 10, 10), BorderSizePixel = 0, Text = "", LayoutOrder = 0}, container)
+        create("TextLabel", {Size = UDim2.new(1, -30, 1, 0), Position = UDim2.new(0, 0, 0, 0), BackgroundTransparency = 1, Text = "   " .. string.upper(text), TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left}, headerBtn)
+        local toggleIcon = create("TextLabel", {Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(1, -26, 0, 0), BackgroundTransparency = 1, Text = "▶", Rotation = defaultOpen and 90 or 0, TextColor3 = Color3.fromRGB(200, 200, 200), Font = Enum.Font.GothamBold, TextSize = 10}, headerBtn)
+        
+        local divider = create("Frame", {Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Color3.fromRGB(28, 28, 28), BorderSizePixel = 0, LayoutOrder = 1, Visible = defaultOpen}, container)
+        local content = create("Frame", {Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, LayoutOrder = 2, Visible = defaultOpen}, container)
+        local contentLayout = create("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder}, content)
+        
+        local isOpen = defaultOpen
+        
+        local function updateSize(animated)
+            local targetHeight = 26
+            if isOpen then
+                targetHeight = 26 + 1 + contentLayout.AbsoluteContentSize.Y + 4
+            end
+            
+            if animated then
+                TweenService:Create(container, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = UDim2.new(1, 0, 0, targetHeight)}):Play()
+            else
+                container.Size = UDim2.new(1, 0, 0, targetHeight)
+            end
+        end
+
+        contentLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+            content.Size = UDim2.new(1, 0, 0, contentLayout.AbsoluteContentSize.Y)
+            if isOpen then updateSize(false) end
+        end)
+        
+        -- Start state
+        divider.Visible = true -- keep it true but it will be clipped
+        content.Visible = true -- keep it true so we can measure it
+        updateSize(false)
+        
+        headerBtn.MouseButton1Click:Connect(function()
+            playClickSound()
+            isOpen = not isOpen
+            
+            -- Animate rotation of the icon instead of text change for extra smoothness
+            TweenService:Create(toggleIcon, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Rotation = isOpen and 90 or 0}):Play()
+            
+            updateSize(true)
+        end)
+        
+        return content
+    end
+
+    local function addRowDivider(rowFrame)
+        local count = 0
+        for _, child in ipairs(rowFrame.Parent:GetChildren()) do
+            if child:IsA("Frame") or child:IsA("TextButton") then count = count + 1 end
+        end
+        if count > 1 then
+            create("Frame", {Size = UDim2.new(1, -20, 0, 1), Position = UDim2.new(0, 10, 0, 0), BackgroundColor3 = Color3.fromRGB(25, 25, 25), BorderSizePixel = 0, ZIndex = 2}, rowFrame)
+        end
+    end
+
+    local function AddToggle(parentCard, labelText, configKey, callback)
+        local frame = create("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1}, parentCard)
+        addRowDivider(frame)
+        create("TextLabel", {Size = UDim2.new(0.7, 0, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1, Text = labelText, TextColor3 = Color3.fromRGB(240, 240, 240), Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left}, frame)
+        local switch = create("TextButton", {Size = UDim2.new(0, 34, 0, 16), Position = UDim2.new(1, -44, 0.5, -8), BackgroundColor3 = Color3.fromRGB(30, 30, 30), Text = ""}, frame)
+        create("UICorner", {CornerRadius = UDim.new(1, 0)}, switch)
+        create("UIStroke", {Color = Color3.fromRGB(45, 45, 45), Thickness = 1}, switch)
+        local knob = create("Frame", {Size = UDim2.new(0, 10, 0, 10), Position = UDim2.new(0, 3, 0.5, -5), BackgroundColor3 = Color3.fromRGB(200, 200, 200), BorderSizePixel = 0}, switch)
+        create("UICorner", {CornerRadius = UDim.new(1, 0)}, knob)
+        local function updateToggleState(state)
+            Config[configKey] = state
+            local targetPos = state and UDim2.new(1, -13, 0.5, -5) or UDim2.new(0, 3, 0.5, -5)
+            local targetBg = state and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(30, 30, 30)
+            local knobBg = state and Color3.fromRGB(10, 10, 10) or Color3.fromRGB(200, 200, 200)
+            TweenService:Create(knob, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Position = targetPos, BackgroundColor3 = knobBg}):Play()
+            TweenService:Create(switch, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {BackgroundColor3 = targetBg}):Play()
+            if callback then callback(state) end
+        end
+        switch.MouseButton1Click:Connect(function() playClickSound() updateToggleState(not Config[configKey]) end)
+        updateToggleState(Config[configKey])
+        return frame
+    end
+
+    local function AddSlider(parentCard, labelText, min, max, default, configKey, callback)
+        local frame = create("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1}, parentCard)
+        addRowDivider(frame)
+        
+        create("TextLabel", {Size = UDim2.new(0.6, 0, 0, 20), Position = UDim2.new(0, 10, 0, 6), BackgroundTransparency = 1, Text = labelText, TextColor3 = Color3.fromRGB(240, 240, 240), Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left}, frame)
+        local valLabel = create("TextLabel", {Size = UDim2.new(0, 50, 0, 20), Position = UDim2.new(1, -60, 0, 6), BackgroundTransparency = 1, Text = tostring(default), TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right}, frame)
+        
+        local slideBar = create("TextButton", {Size = UDim2.new(1, -20, 0, 4), Position = UDim2.new(0, 10, 0, 34), BackgroundColor3 = Color3.fromRGB(30, 30, 30), Text = "", AutoButtonColor = false}, frame)
+        create("UICorner", {CornerRadius = UDim.new(1, 0)}, slideBar)
+        
+        local fill = create("Frame", {Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(200, 200, 200), BorderSizePixel = 0}, slideBar)
+        create("UICorner", {CornerRadius = UDim.new(1, 0)}, fill)
+        
+        local knob = create("Frame", {Size = UDim2.new(0, 8, 0, 8), Position = UDim2.new(0, 0, 0.5, -4), BackgroundColor3 = Color3.fromRGB(255, 255, 255)}, slideBar)
+        create("UICorner", {CornerRadius = UDim.new(1, 0)}, knob)
+        
+        local function setValue(val)
+            val = math.clamp(val, min, max)
+            Config[configKey] = val
+            valLabel.Text = (val == math.floor(val)) and tostring(math.floor(val)) or string.format("%.2f", val)
+            local divisor = (max - min)
+            local percent = divisor > 0 and (val - min) / divisor or 0
+            fill.Size = UDim2.new(percent, 0, 1, 0)
+            knob.Position = UDim2.new(percent, -4, 0.5, -4)
+            if callback then callback(val) end
+        end
+        
+        local function updateFromInput(input)
+            local absoluteX = slideBar.AbsolutePosition.X
+            local width = slideBar.AbsoluteSize.X
+            local inputX = input.Position.X
+            local divisor = width > 0 and width or 1
+            local percentage = math.clamp((inputX - absoluteX) / divisor, 0, 1)
+            setValue(min + (percentage * (max - min)))
+        end
+        
+        local dragging = false
+        slideBar.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                updateFromInput(input)
+            end
+        end)
+        
+        UserInputService.InputChanged:Connect(function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                updateFromInput(input)
+            end
+        end)
+        
+        UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = false
+            end
+        end)
+        
+        setValue(default)
+        return frame
+    end
+
+    -- ================= NOCLIP LOGIC =================
+    local heldKey = nil
+    local heartbeatConnection_noclip = nil
+    local function releaseNoclipKey()
+        if heldKey and VirtualInputManager then
+            VirtualInputManager:SendKeyEvent(false, heldKey, false, game)
+            heldKey = nil
+        end
+    end
+    local function pressNoclipKey(key)
+        releaseNoclipKey()
+        if VirtualInputManager then
+            VirtualInputManager:SendKeyEvent(true, key, false, game)
+            heldKey = key
+        end
+    end
+    local function noclipUpdate()
+        if not Config.NoclipActive then return end
+        local char = LocalPlayer.Character
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
+    local function startNoclip()
+        Config.NoclipActive = true
+        pressNoclipKey(Enum.KeyCode.W)
+        heartbeatConnection_noclip = RunService.Heartbeat:Connect(noclipUpdate)
+        triggerNotification("Noclip + Walk (W) Enabled", Color3.fromRGB(100, 255, 100))
+    end
+    local function stopNoclip()
+        Config.NoclipActive = false
+        if heartbeatConnection_noclip then
+            heartbeatConnection_noclip:Disconnect()
+            heartbeatConnection_noclip = nil
+        end
+        releaseNoclipKey()
+        local char = LocalPlayer.Character
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = true
+                end
+            end
+        end
+        triggerNotification("Noclip Disabled", Color3.fromRGB(255, 100, 100))
+    end
+    LocalPlayer.CharacterAdded:Connect(function(char)
+        if Config.NoclipActive then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = false
+                end
+            end
+            pressNoclipKey(Enum.KeyCode.D)
+        end
+    end)
+
+    -- ================= FARM POSITIONS =================
+    local FarmPositionsW1 = {
+        ["W1 S1"]  = Vector3.new(92.19, 5.5, 161.34),
+        ["W1 S2"]  = Vector3.new(163.19, 5.5, 161.34),
+        ["W1 S3"]  = Vector3.new(238.19, 5.5, 161.34),
+        ["W1 S4"]  = Vector3.new(313.11, 5.5, 161.34),
+        ["W1 S5"]  = Vector3.new(399.11, 5.5, 161.34),
+        ["W1 S6"]  = Vector3.new(493.11, 5.5, 161.34),
+        ["W1 S7"]  = Vector3.new(591.11, 5.5, 161.34),
+        ["W1 S8"]  = Vector3.new(690.11, 5.5, 162.34),
+        ["W1 S9"]  = Vector3.new(805.11, 5.5, 162.34),
+        ["W1 S10"] = Vector3.new(929.11, 5.5, 162.34),
+        ["W1 S11"] = Vector3.new(1060.11, 5.5, 162.34),
+        ["W1 S12"] = Vector3.new(1207.53, 5.5, 162.34),
+    }
+    local FarmPositionsW2 = {
+        ["W2 S1"]  = Vector3.new(119.38, 5.47, 758.51),
+        ["W2 S2"]  = Vector3.new(218.38, 5.47, 758.51),
+        ["W2 S3"]  = Vector3.new(321.38, 5.47, 758.51),
+        ["W2 S4"]  = Vector3.new(439.38, 5.47, 758.51),
+        ["W2 S5"]  = Vector3.new(561.38, 5.47, 758.51),
+        ["W2 S6"]  = Vector3.new(687.38, 5.47, 758.51),
+        ["W2 S7"]  = Vector3.new(824.38, 5.47, 758.51),
+        ["W2 S8"]  = Vector3.new(969.38, 5.47, 758.51),
+        ["W2 S9"]  = Vector3.new(1115.38, 5.47, 758.51),
+        ["W2 S10"] = Vector3.new(1282.38, 5.47, 758.51),
+    }
+    local sortedSpotsW1 = {"W1 S1","W1 S2","W1 S3","W1 S4","W1 S5","W1 S6","W1 S7","W1 S8","W1 S9","W1 S10","W1 S11","W1 S12"}
+    local sortedSpotsW2 = {"W2 S1","W2 S2","W2 S3","W2 S4","W2 S5","W2 S6","W2 S7","W2 S8","W2 S9","W2 S10"}
+
+    -- ================= AUTO REBIRTH LOGIC =================
+    local function startAutoRebirth()
+        Config.AutoRebirth = true
+        task.spawn(function()
+            while Config.AutoRebirth do
+                pcall(function()
+                    ReplicatedStorage.Remotes.Rebirth:InvokeServer()
+                end)
+                task.wait(60)
+            end
+        end)
+        triggerNotification("Auto Rebirth Enabled (every 60s)", Color3.fromRGB(100, 255, 100))
+    end
+    local function stopAutoRebirth()
+        Config.AutoRebirth = false
+        triggerNotification("Auto Rebirth Disabled", Color3.fromRGB(255, 100, 100))
+    end
+
+    -- ================= AUTO FARM LOGIC =================
+    local autoFarmCoroutine = nil
+    local currentFarmTween = nil
+
+    local function getRootPart()
+        local char = LocalPlayer.Character
+        if not char then char = LocalPlayer.CharacterAdded:Wait() end
+        return char:WaitForChild("HumanoidRootPart", 3)
+    end
+
+    local function stopAllFarms()
+        Config.AutoFarmW1 = false
+        Config.AutoFarmW2 = false
+        if autoFarmCoroutine then
+            task.cancel(autoFarmCoroutine)
+            autoFarmCoroutine = nil
+        end
+        if currentFarmTween then
+            currentFarmTween:Cancel()
+            currentFarmTween = nil
+        end
+    end
+
+    local function startFarm(world)
+        stopAllFarms()
+        if world == 1 then Config.AutoFarmW1 = true else Config.AutoFarmW2 = true end
+        Config.CurrentFarmWorld = world
+
+        local spotName = (world == 1) and Config.SelectedFarmSpotW1 or Config.SelectedFarmSpotW2
+        local positions = (world == 1) and FarmPositionsW1 or FarmPositionsW2
+        local targetPos = positions[spotName]
+        if not targetPos then
+            triggerNotification("Error: Farm spot not found", Color3.fromRGB(255,100,100))
+            return
+        end
+
+        autoFarmCoroutine = task.spawn(function()
+            while (world == 1 and Config.AutoFarmW1) or (world == 2 and Config.AutoFarmW2) do
+                local root = getRootPart()
+                if root then
+                    local distance = (root.Position - targetPos).Magnitude
+                    if distance > 4 then
+                        local startPos = root.Position
+                        local points = {
+                            Vector3.new(targetPos.X, startPos.Y, startPos.Z),
+                            Vector3.new(targetPos.X, startPos.Y, targetPos.Z),
+                            targetPos
+                        }
+
+                        for _, point in ipairs(points) do
+                            if not ((world == 1 and Config.AutoFarmW1) or (world == 2 and Config.AutoFarmW2)) then break end
+                            root = getRootPart()
+                            if not root then break end
+                            
+                            local dist = (root.Position - point).Magnitude
+                            if dist > 1 then
+                                local tweenInfo = TweenInfo.new(dist / Config.TweenSpeed, Enum.EasingStyle.Linear)
+                                local tween = TweenService:Create(root, tweenInfo, {CFrame = CFrame.new(point)})
+                                currentFarmTween = tween
+                                tween:Play()
+                                tween.Completed:Wait()
+                                currentFarmTween = nil
+                            end
+                        end
+                        task.wait(Config.FarmDelay or 0.2)
+                    else
+                        task.wait(0.1)
+                    end
+                else
+                    task.wait(0.5)
+                end
+            end
+        end)
+        local worldName = (world == 1) and "World 1" or "World 2"
+        triggerNotification("Auto Farm Started: " .. worldName .. " - " .. spotName, Color3.fromRGB(100, 255, 100))
+    end
+
+    local function stopFarm(world)
+        if world == 1 then Config.AutoFarmW1 = false else Config.AutoFarmW2 = false end
+        if Config.CurrentFarmWorld == world and autoFarmCoroutine then stopAllFarms() end
+        triggerNotification("Auto Farm Stopped", Color3.fromRGB(255, 100, 100))
+    end
+
+    -- ================= UI CONTENT =================
+    local noclipSec = AddSection("Movement", true)
+    AddToggle(noclipSec, "Noclip + Walk", "NoclipActive", function(state)
+        if state then startNoclip() else stopNoclip() end
+    end)
+
+    local rebirthSec = AddSection("Rebirth")
+    AddToggle(rebirthSec, "Auto Rebirth", "AutoRebirth", function(state)
+        if state then startAutoRebirth() else stopAutoRebirth() end
+    end)
+
+    -- ================= TABBED AUTO FARM SECTION =================
+    local farmSectionContainer = create("Frame", {Size = UDim2.new(1, 0, 0, 0), BackgroundColor3 = Color3.fromRGB(16, 16, 16), BorderSizePixel = 0, ClipsDescendants = true}, mainPage)
+    create("UICorner", {CornerRadius = UDim.new(0, 6)}, farmSectionContainer)
+    create("UIStroke", {Color = Color3.fromRGB(28, 28, 28), Thickness = 1}, farmSectionContainer)
+
+    local farmSectionHeader = create("TextButton", {Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = Color3.fromRGB(10, 10, 10), BorderSizePixel = 0, Text = ""}, farmSectionContainer)
+    create("TextLabel", {Size = UDim2.new(1, -30, 1, 0), Position = UDim2.new(0, 0, 0, 0), BackgroundTransparency = 1, Text = "   AUTO FARM", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left}, farmSectionHeader)
+    local farmToggleIcon = create("TextLabel", {Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(1, -26, 0, 0), BackgroundTransparency = 1, Text = "▼", TextColor3 = Color3.fromRGB(200, 200, 200), Font = Enum.Font.GothamBold, TextSize = 10}, farmSectionHeader)
+
+    local farmContentFrame = create("Frame", {Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, Visible = true}, farmSectionContainer)
+    local farmContentLayout = create("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder}, farmContentFrame)
+
+    local tabContainer = create("Frame", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, LayoutOrder = 0}, farmContentFrame)
+    local tabBtnW1 = create("TextButton", {Size = UDim2.new(0.5, -2, 1, 0), Position = UDim2.new(0, 0, 0, 0), BackgroundColor3 = Color3.fromRGB(30, 30, 30), Text = "World 1", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 11}, tabContainer)
+    create("UICorner", {CornerRadius = UDim.new(0, 4)}, tabBtnW1)
+    local tabBtnW2 = create("TextButton", {Size = UDim2.new(0.5, -2, 1, 0), Position = UDim2.new(0.5, 2, 0, 0), BackgroundColor3 = Color3.fromRGB(20, 20, 20), Text = "World 2", TextColor3 = Color3.fromRGB(200, 200, 200), Font = Enum.Font.GothamBold, TextSize = 11}, tabContainer)
+    create("UICorner", {CornerRadius = UDim.new(0, 4)}, tabBtnW2)
+
+    -- FIXED: Sizing here so it naturally pushes down the layout. 34 for the toggle button + 44 for the dropdown + 52 for the slider = 130 starting height.
+    local farmPanelContainer = create("Frame", {Size = UDim2.new(1, 0, 0, 130), BackgroundTransparency = 1, LayoutOrder = 1}, farmContentFrame)
+    local farmPanelLayout = create("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder}, farmPanelContainer)
+
+    local farmToggleFrame = create("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 0}, farmPanelContainer)
+    addRowDivider(farmToggleFrame)
+    create("TextLabel", {Size = UDim2.new(0.7, 0, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1, Text = "Auto Farm", TextColor3 = Color3.fromRGB(240, 240, 240), Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left}, farmToggleFrame)
+    local farmSwitch = create("TextButton", {Size = UDim2.new(0, 34, 0, 16), Position = UDim2.new(1, -44, 0.5, -8), BackgroundColor3 = Color3.fromRGB(30, 30, 30), Text = ""}, farmToggleFrame)
+    create("UICorner", {CornerRadius = UDim.new(1, 0)}, farmSwitch)
+    create("UIStroke", {Color = Color3.fromRGB(45, 45, 45), Thickness = 1}, farmSwitch)
+    local farmKnob = create("Frame", {Size = UDim2.new(0, 10, 0, 10), Position = UDim2.new(0, 3, 0.5, -5), BackgroundColor3 = Color3.fromRGB(200, 200, 200), BorderSizePixel = 0}, farmSwitch)
+    create("UICorner", {CornerRadius = UDim.new(1, 0)}, farmKnob)
+
+    local function updateFarmToggleVisual(state)
+        local targetPos = state and UDim2.new(1, -13, 0.5, -5) or UDim2.new(0, 3, 0.5, -5)
+        local targetBg = state and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(30, 30, 30)
+        local knobBg = state and Color3.fromRGB(10, 10, 10) or Color3.fromRGB(200, 200, 200)
+        TweenService:Create(farmKnob, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Position = targetPos, BackgroundColor3 = knobBg}):Play()
+        TweenService:Create(farmSwitch, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {BackgroundColor3 = targetBg}):Play()
+    end
+
+    local farmDropdownRow = create("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, LayoutOrder = 1}, farmPanelContainer)
+    addRowDivider(farmDropdownRow)
+    local farmDropdownBtn = create("TextButton", {Size = UDim2.new(1, -20, 0, 30), Position = UDim2.new(0, 10, 0, 7), BackgroundColor3 = Color3.fromRGB(30, 30, 30), Text = "▼ Farm Spot: W1 S1", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12}, farmDropdownRow)
+    create("UICorner", {CornerRadius = UDim.new(0, 6)}, farmDropdownBtn)
+    create("UIStroke", {Color = Color3.fromRGB(45, 45, 45), Thickness = 1}, farmDropdownBtn)
+
+    local delaySliderFrame = AddSlider(farmPanelContainer, "Rest Before Cycles (s)", 0, 5, 0.2, "FarmDelay")
+    delaySliderFrame.LayoutOrder = 2
+
+    local modalOverlay = nil
+    local modalCanvas = nil
+    local isClosing = false
+
+    local function updateFarmDropdownButton()
+        local world = Config.CurrentFarmWorld
+        local spot = (world == 1) and Config.SelectedFarmSpotW1 or Config.SelectedFarmSpotW2
+        farmDropdownBtn.Text = "▼ Farm Spot: " .. spot
+    end
+
+    local function reverseWarpAndDestroy()
+        if isClosing or not modalCanvas then return end
+        isClosing = true
+        local btnAbsPos = farmDropdownBtn.AbsolutePosition
+        local mainAbsPos = MainFrame.AbsolutePosition
+        local btnAbsSize = farmDropdownBtn.AbsoluteSize
+        local startPos = UDim2.new(0, btnAbsPos.X - mainAbsPos.X, 0, btnAbsPos.Y - mainAbsPos.Y)
+        local startSize = UDim2.new(0, btnAbsSize.X, 0, btnAbsSize.Y)
+        local tweenInfo = TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
+        local goals = { Size = startSize, Position = startPos, GroupTransparency = 1 }
+        local tween = TweenService:Create(modalCanvas, tweenInfo, goals)
+        tween:Play()
+        tween.Completed:Connect(function()
+            if modalOverlay then
+                modalOverlay:Destroy()
+                modalOverlay = nil
+                modalCanvas = nil
+                isClosing = false
+            end
+        end)
+    end
+
+    local function openDropdown()
+        if modalOverlay then return end
+        isClosing = false
+        local btnAbsPos = farmDropdownBtn.AbsolutePosition
+        local mainAbsPos = MainFrame.AbsolutePosition
+        local btnAbsSize = farmDropdownBtn.AbsoluteSize
+        local startPos = UDim2.new(0, btnAbsPos.X - mainAbsPos.X, 0, btnAbsPos.Y - mainAbsPos.Y)
+        local startSize = UDim2.new(0, btnAbsSize.X, 0, btnAbsSize.Y)
+        
+        modalOverlay = create("Frame", {Size = UDim2.new(1, 0, 1, 0), Position = UDim2.new(0, 0, 0, 0), BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.6, ZIndex = 10}, MainFrame)
+        modalOverlay.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                reverseWarpAndDestroy()
+            end
+        end)
+        
+        modalCanvas = create("CanvasGroup", {
+            Size = startSize,
+            Position = startPos,
+            BackgroundColor3 = Color3.fromRGB(16, 16, 16),
+            BackgroundTransparency = 0,
+            BorderSizePixel = 0,
+            GroupTransparency = 1,
+            ZIndex = 11,
+            Active = true
+        }, modalOverlay)
+        create("UICorner", {CornerRadius = UDim.new(0, 8)}, modalCanvas)
+        create("UIStroke", {Color = Color3.fromRGB(255, 255, 255), Thickness = 1.2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, modalCanvas)
+        
+        local contentFrame = create("Frame", {Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, ZIndex = 11}, modalCanvas)
+        
+        create("TextLabel", {Size = UDim2.new(1, 0, 0, 30), Position = UDim2.new(0, 0, 0, 5), BackgroundTransparency = 1, Text = "Select Farm Spot", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 14}, contentFrame)
+        
+        local farmOptionScroll = create("ScrollingFrame", {Size = UDim2.new(1, -20, 1, -50), Position = UDim2.new(0, 10, 0, 35), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = Color3.fromRGB(255, 255, 255), ScrollBarImageTransparency = 0.5, CanvasSize = UDim2.new(0, 0, 0, 0), ZIndex = 11}, contentFrame)
+        create("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5)}, farmOptionScroll)
+
+        local world = Config.CurrentFarmWorld
+        local spots = (world == 1) and sortedSpotsW1 or sortedSpotsW2
+        local positions = (world == 1) and FarmPositionsW1 or FarmPositionsW2
+        
+        farmOptionScroll.CanvasSize = UDim2.new(0, 0, 0, #spots * 35 - 5)
+        
+        for _, spotName in ipairs(spots) do
+            local labelString = spotName
+
+            local btn = create("TextButton", {
+                Size = UDim2.new(1, -8, 0, 30), 
+                BackgroundColor3 = Color3.fromRGB(30, 30, 30), 
+                Text = labelString, 
+                TextColor3 = Color3.fromRGB(255, 255, 255), 
+                Font = Enum.Font.GothamMedium, 
+                TextSize = 11, 
+                ZIndex = 12
+            }, farmOptionScroll)
+            create("UICorner", {CornerRadius = UDim.new(0, 4)}, btn)
+
+            btn.MouseButton1Click:Connect(function()
+                playClickSound()
+                if world == 1 then Config.SelectedFarmSpotW1 = spotName else Config.SelectedFarmSpotW2 = spotName end
+                updateFarmDropdownButton()
+                reverseWarpAndDestroy()
+                
+                if (world == 1 and Config.AutoFarmW1) or (world == 2 and Config.AutoFarmW2) then
+                    startFarm(world)
+                end
+            end)
+        end
+
+        local modalCloseBtn = create("TextButton", {Size = UDim2.new(0, 20, 0, 20), Position = UDim2.new(1, -25, 0, 5), BackgroundColor3 = Color3.fromRGB(16, 16, 16), Text = "X", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 10}, contentFrame)
+        create("UICorner", {CornerRadius = UDim.new(0, 4)}, modalCloseBtn)
+        modalCloseBtn.MouseButton1Click:Connect(function() 
+            playClickSound()
+            reverseWarpAndDestroy()
+        end)
+        
+        local itemHeight = 30
+        local itemPadding = 5
+        local totalItemsHeight = #spots * (itemHeight + itemPadding) - itemPadding
+        local displayHeight = totalItemsHeight
+        if displayHeight > 250 then displayHeight = 250 end
+
+        local targetSize = UDim2.new(0, 260, 0, displayHeight + 50)
+        local targetPos = UDim2.new(0.5, -130, 0.5, -(displayHeight + 50)/2)
+        local tweenInfo = TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+        local goals = { Size = targetSize, Position = targetPos, GroupTransparency = 0 }
+        TweenService:Create(modalCanvas, tweenInfo, goals):Play()
+    end
+
+    farmDropdownBtn.MouseButton1Click:Connect(function()
+        playClickSound()
+        openDropdown()
+    end)
+
+    local function switchTab(world)
+        Config.CurrentFarmWorld = world
+        if world == 1 then
+            tabBtnW1.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+            tabBtnW1.TextColor3 = Color3.fromRGB(255, 255, 255)
+            tabBtnW2.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+            tabBtnW2.TextColor3 = Color3.fromRGB(200, 200, 200)
+            updateFarmToggleVisual(Config.AutoFarmW1)
+        else
+            tabBtnW1.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+            tabBtnW1.TextColor3 = Color3.fromRGB(200, 200, 200)
+            tabBtnW2.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+            tabBtnW2.TextColor3 = Color3.fromRGB(255, 255, 255)
+            updateFarmToggleVisual(Config.AutoFarmW2)
+        end
+        updateFarmDropdownButton()
+    end
+
+    tabBtnW1.MouseButton1Click:Connect(function() playClickSound() switchTab(1) end)
+    tabBtnW2.MouseButton1Click:Connect(function() playClickSound() switchTab(2) end)
+
+    farmSwitch.MouseButton1Click:Connect(function()
+        playClickSound()
+        local world = Config.CurrentFarmWorld
+        local currentState = (world == 1 and Config.AutoFarmW1) or (world == 2 and Config.AutoFarmW2)
+        local newState = not currentState
+        updateFarmToggleVisual(newState)
+        if newState then startFarm(world) else stopFarm(world) end
+    end)
+
+    local isFarmSectionOpen = false
+    local farmSectionDivider = create("Frame", {Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Color3.fromRGB(28, 28, 28), BorderSizePixel = 0, LayoutOrder = 1, Visible = false}, farmSectionContainer)
+    
+    -- When the internal heights change (like when we open the dropdown), we force the main container to match it
+    farmContentLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        if isFarmSectionOpen then
+            farmSectionContainer.Size = UDim2.new(1, 0, 0, farmContentLayout.AbsoluteContentSize.Y + 30)
+        end
+    end)
+
+    farmSectionHeader.MouseButton1Click:Connect(function()
+        playClickSound()
+        isFarmSectionOpen = not isFarmSectionOpen
+        farmToggleIcon.Text = isFarmSectionOpen and "▼" or "▶"
+        farmSectionDivider.Visible = isFarmSectionOpen
+        farmContentFrame.Visible = isFarmSectionOpen
+        farmSectionContainer.Size = UDim2.new(1, 0, 0, isFarmSectionOpen and (farmContentLayout.AbsoluteContentSize.Y + 30) or 26)
+    end)
+
+    -- Initialize Defaults
+    switchTab(1)
+    farmSectionContainer.Size = UDim2.new(1, 0, 0, 26) 
+    farmContentFrame.Visible = false 
+    farmToggleIcon.Text = "▶" 
+end
+
+LoadMainHub()
